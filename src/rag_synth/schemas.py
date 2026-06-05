@@ -1,0 +1,39 @@
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class Chunk(BaseModel):
+    id: str
+    text: str
+    source: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class SeedQuery(BaseModel):
+    id: str
+    query: str
+    source_chunk_id: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class RetrievedChunk(BaseModel):
+    chunk: Chunk
+    score: float
+
+
+class RerankedChunk(BaseModel):
+    chunk: Chunk
+    retrieval_score: float
+    rerank_score: float
+
+
+class DatasetRow(BaseModel):
+    id: str
+    prompt: str
+    answer: str
+    contexts: list[Chunk]
+    source_query_id: str
+    score: float | None = None
+    status: Literal["accepted", "rejected"] = "accepted"
+    metadata: dict[str, Any] = Field(default_factory=dict)
