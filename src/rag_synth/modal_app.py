@@ -19,7 +19,7 @@ app = modal.App(APP_NAME, image=image)
 hf_secret = modal.Secret.from_name("huggingface-secret", required_keys=["HF_TOKEN"])
 
 
-@app.cls(gpu="A10G", container_idle_timeout=300, secrets=[hf_secret])
+@app.cls(gpu="A10G", scaledown_window=300, secrets=[hf_secret])
 class EmbeddingWorker:
     @modal.enter()
     def load(self):
@@ -39,7 +39,7 @@ class EmbeddingWorker:
         return embeddings.tolist()
 
 
-@app.cls(gpu="A10G", container_idle_timeout=300, secrets=[hf_secret])
+@app.cls(gpu="A10G", scaledown_window=300, secrets=[hf_secret])
 class RerankWorker:
     @modal.enter()
     def load(self):

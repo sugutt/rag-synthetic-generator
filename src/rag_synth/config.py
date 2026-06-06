@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     qdrant_url: str = ""
     qdrant_api_key: str = ""
     qdrant_collection: str = "rag_chunks"
+    qdrant_timeout: float = 120.0
+    qdrant_upsert_retries: int = 3
 
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"
@@ -29,7 +31,7 @@ class Settings(BaseSettings):
     retrieval_top_k: int = 50
     final_context_top_k: int = Field(default=5, ge=1, le=10)
 
-    batch_size: int = 32
+    batch_size: int = 16
 
 
 @lru_cache

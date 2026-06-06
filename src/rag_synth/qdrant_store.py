@@ -1,3 +1,5 @@
+import time
+
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, FieldCondition, Filter, MatchValue, PointStruct, VectorParams
 
@@ -8,7 +10,11 @@ from rag_synth.schemas import Chunk, RetrievedChunk
 class QdrantStore:
     def __init__(self, settings: Settings):
         self.settings = settings
-        self.client = QdrantClient(url=settings.qdrant_url, api_key=settings.qdrant_api_key)
+        self.client = QdrantClient(
+            url=settings.qdrant_url,
+            api_key=settings.qdrant_api_key,
+            timeout=settings.qdrant_timeout,
+        )
 
     def ensure_collection(self) -> None:
         existing = [collection.name for collection in self.client.get_collections().collections]
@@ -32,7 +38,26 @@ class QdrantStore:
             )
             for chunk, vector in zip(chunks, vectors, strict=True)
         ]
-        self.client.upsert(collection_name=self.settings.qdrant_collection, points=points)
+        self.upsert_points(points)
+
+    def upsert_points(self, points: list[PointStruct]) -> None:
+        last_error: Exception | None = None
+        for attempt in range(1, self.settings.qdrant_upsert_retries + 1):
+            try:
+                self.client.upsert(
+                    collection_name=self.settings.qdrant_collection,
+                    points=points,
+                    wait=True,
+                )
+                return
+            except Exception as error:
+                last_error = error
+                if attempt >= self.settings.qdrant_upsert_retries:
+                    break
+                time.sleep(min(2**attempt, 10))
+        raise RuntimeError(
+            f"Qdrant upsert failed after {self.settings.qdrant_upsert_retries} attempts"
+        ) from last_error
 
     def search(
         self,

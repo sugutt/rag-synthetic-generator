@@ -44,6 +44,14 @@ modal deploy src/rag_synth/modal_app.py
 
 ## Local Pipeline Commands
 
+Chunk the Kalenjin dataset from your local extracted dataset path. The command searches
+under the root for extracted `train`, `dev`, and `test` folders and reads CSV files containing
+`actual_sentence`, `domain`, and `translatedText`.
+
+```powershell
+rag-synth chunk-kalenjin path/to/Kalenjin --out data/checkpoints/kalenjin_chunks.jsonl
+```
+
 Chunk documents:
 
 ```powershell
