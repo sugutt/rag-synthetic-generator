@@ -17,6 +17,28 @@ class SeedQuery(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class SeedTask(BaseModel):
+    id: str
+    task_type: str
+    instruction: str
+    input: str = ""
+    reference_output: str = ""
+    retrieval_query: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ContextAttachment(BaseModel):
+    chunk: Chunk
+    retrieval_score: float | None = None
+    rerank_score: float | None = None
+
+
+class SeedTaskWithContexts(BaseModel):
+    seed: SeedTask
+    contexts: list[ContextAttachment]
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
 class RetrievedChunk(BaseModel):
     chunk: Chunk
     score: float

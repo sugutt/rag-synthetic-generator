@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 from time import perf_counter
 from uuid import uuid4
 
@@ -7,9 +8,9 @@ from rich.console import Console
 
 from rag_synth.chunking import chunk_file
 from rag_synth.config import get_settings
-from rag_synth.io import read_jsonl, read_text_files, write_jsonl
+from rag_synth.io import ensure_parent, read_jsonl, read_text_files, write_jsonl
 from rag_synth.kalenjin_dataset import load_kalenjin_chunks
-from rag_synth.schemas import Chunk, DatasetRow, SeedQuery
+from rag_synth.schemas import Chunk, DatasetRow, SeedQuery, SeedTask
 
 app = typer.Typer(help="Retriever and synthetic data generator.")
 console = Console()
@@ -50,6 +51,38 @@ def build_knowledge(
     chunks = build_knowledge_chunks(pairs_file, dictionary_file, language_rules_file)
     count = write_jsonl(out, chunks)
     console.print(f"Wrote {count} unified knowledge chunks to {out}")
+
+
+@app.command("build-seed-tasks")
+def build_seed_tasks(
+    pairs_file: Path = Path("data/processed/kalenjin_translation_pairs_english_only.json"),
+    dictionary_file: Path = Path("data/dictionary/synthetic_text_fields.json"),
+    language_rules_file: Path = Path("language_rules.md"),
+    out: Path = Path("data/checkpoints/seed_tasks.jsonl"),
+    pair_limit: int = typer.Option(5_000, "--pair-limit", help="Number of pair records to sample."),
+    dictionary_limit: int = typer.Option(
+        2_000,
+        "--dictionary-limit",
+        help="Number of dictionary entries to sample.",
+    ),
+    reverse_translation: bool = typer.Option(
+        True,
+        "--reverse-translation/--no-reverse-translation",
+        help="Include English-to-Kalenjin translation seeds.",
+    ),
+) -> None:
+    from rag_synth.seed_tasks import build_seed_tasks as build_tasks
+
+    tasks = build_tasks(
+        pairs_file=pairs_file,
+        dictionary_file=dictionary_file,
+        language_rules_file=language_rules_file,
+        pair_limit=pair_limit,
+        dictionary_limit=dictionary_limit,
+        include_reverse_translation=reverse_translation,
+    )
+    count = write_jsonl(out, tasks)
+    console.print(f"Wrote {count} seed tasks to {out}")
 
 
 @app.command()
@@ -99,6 +132,114 @@ def index(
             f"Indexed {indexed}/{len(chunks)} "
             f"(embed={embed_seconds:.2f}s, qdrant={upsert_seconds:.2f}s)"
         )
+
+
+@app.command("ensure-qdrant-indexes")
+def ensure_qdrant_indexes() -> None:
+    from rag_synth.qdrant_store import QdrantStore
+
+    settings = get_settings()
+    store = QdrantStore(settings)
+    store.ensure_payload_indexes()
+    console.print(f"Ensured payload indexes on {settings.qdrant_collection}")
+
+
+@app.command()
+def retrieve(
+    query: str,
+    top_k: int = typer.Option(5, "--top-k", help="Number of results to print."),
+    type: str | None = typer.Option(None, "--type", help="Filter metadata.type."),
+    domain: str | None = typer.Option(None, "--domain", help="Filter metadata.domain."),
+    headword: str | None = typer.Option(None, "--headword", help="Exact dictionary headword."),
+    rerank: bool = typer.Option(False, "--rerank", help="Rerank candidates with Modal reranker."),
+) -> None:
+    from rag_synth.retrieval import Retriever
+
+    settings = get_settings()
+    retriever = Retriever(settings)
+    metadata_filter = {
+        key: value
+        for key, value in {
+            "type": type,
+            "domain": domain,
+            "headword": headword.lower() if headword else None,
+        }.items()
+        if value
+    }
+    results = retriever.hybrid_retrieve(
+        query,
+        top_k=top_k,
+        metadata_filter=metadata_filter or None,
+        include_exact=not headword,
+    )
+    if headword:
+        exact = retriever.store.scroll_by_metadata(
+            {"type": "dictionary_entry", "headword": headword.lower()},
+            limit=top_k,
+        )
+        results = exact + [result for result in results if result.chunk.id not in {e.chunk.id for e in exact}]
+        results = results[:top_k]
+
+    if rerank and results:
+        ranked = retriever.rerank(query, results)
+        for index, result in enumerate(ranked[:top_k], start=1):
+            _print_retrieved(index, result.chunk, result.rerank_score, "rerank")
+    else:
+        for index, result in enumerate(results[:top_k], start=1):
+            _print_retrieved(index, result.chunk, result.score, "score")
+
+
+def _print_retrieved(index: int, chunk: Chunk, score: float, score_label: str) -> None:
+    metadata = chunk.metadata
+    preview = " ".join(chunk.text.split())[:600]
+    console.print(
+        f"\n{index}. {score_label}={score:.4f} "
+        f"type={metadata.get('type')} domain={metadata.get('domain')} source={chunk.source}"
+    )
+    if metadata.get("headword"):
+        console.print(f"   headword={metadata.get('headword')}")
+    if metadata.get("section"):
+        console.print(f"   section={metadata.get('section')}")
+    console.print(f"   {preview}")
+
+
+@app.command("attach-contexts")
+def attach_contexts(
+    seed_tasks_file: Path,
+    out: Path = Path("data/checkpoints/seed_tasks_with_contexts.jsonl"),
+    limit: int | None = typer.Option(None, "--limit", help="Maximum seed tasks to process."),
+    start: int = typer.Option(0, "--start", help="Seed task offset to start from."),
+    retrieval_top_k: int = typer.Option(50, "--retrieval-top-k", help="Candidates to retrieve."),
+    context_top_k: int = typer.Option(5, "--context-top-k", help="Contexts to keep."),
+    rerank: bool = typer.Option(True, "--rerank/--no-rerank", help="Use Modal reranker."),
+    append: bool = typer.Option(False, "--append", help="Append to output instead of overwriting."),
+) -> None:
+    from itertools import islice
+
+    from rag_synth.context_attachment import attach_contexts_to_tasks
+    from rag_synth.retrieval import Retriever
+
+    settings = get_settings()
+    retriever = Retriever(settings)
+    tasks = read_jsonl(seed_tasks_file, SeedTask)
+    selected_tasks = islice(tasks, start, None if limit is None else start + limit)
+    attached = attach_contexts_to_tasks(
+        selected_tasks,
+        retriever=retriever,
+        retrieval_top_k=retrieval_top_k,
+        context_top_k=context_top_k,
+        rerank=rerank,
+    )
+    ensure_parent(out)
+    count = 0
+    mode = "a" if append else "w"
+    with out.open(mode, encoding="utf-8") as handle:
+        for item in attached:
+            handle.write(json.dumps(item.model_dump(mode="json"), ensure_ascii=False) + "\n")
+            count += 1
+            if count % 10 == 0:
+                console.print(f"Attached contexts for {count} seed tasks")
+    console.print(f"Wrote contexts for {count} seed tasks to {out}")
 
 
 @app.command()
