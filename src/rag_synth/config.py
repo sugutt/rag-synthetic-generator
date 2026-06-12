@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-chat"
+    deepseek_timeout: float = 60.0
+    deepseek_retries: int = 4
 
     modal_app_name: str = "rag-synthetic-generator"
     modal_embedding_function: str = "embed_texts"

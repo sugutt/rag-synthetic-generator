@@ -10,7 +10,7 @@ from rag_synth.chunking import chunk_file
 from rag_synth.config import get_settings
 from rag_synth.io import ensure_parent, read_jsonl, read_text_files, write_jsonl
 from rag_synth.kalenjin_dataset import load_kalenjin_chunks
-from rag_synth.schemas import Chunk, DatasetRow, SeedQuery, SeedTask
+from rag_synth.schemas import AugmentedTrainingRow, Chunk, DatasetRow, SeedQuery, SeedTask
 
 app = typer.Typer(help="Retriever and synthetic data generator.")
 console = Console()
@@ -240,6 +240,104 @@ def attach_contexts(
             if count % 10 == 0:
                 console.print(f"Attached contexts for {count} seed tasks")
     console.print(f"Wrote contexts for {count} seed tasks to {out}")
+
+
+@app.command("generate-augmented")
+def generate_augmented(
+    seed_contexts_file: Path,
+    out: Path = Path("data/generated/pilot_rows.jsonl"),
+    rejected_out: Path = Path("data/rejected/pilot_rows_rejected.jsonl"),
+    limit: int | None = typer.Option(None, "--limit", help="Maximum context-attached seeds."),
+    start: int = typer.Option(0, "--start", help="Context-attached seed offset to start from."),
+    append: bool = typer.Option(False, "--append", help="Append to outputs instead of overwriting."),
+    augmentation_types: str | None = typer.Option(
+        None,
+        "--augmentation-types",
+        help="Comma-separated augmentation types to allow.",
+    ),
+    no_deepseek: bool = typer.Option(False, "--no-deepseek", help="Skip DeepSeek-backed rows."),
+    deepseek_only: bool = typer.Option(False, "--deepseek-only", help="Generate all rows with DeepSeek."),
+) -> None:
+    from itertools import islice
+
+    from rag_synth.augmentation import AugmentationEngine
+    from rag_synth.schemas import SeedTaskWithContexts
+    from rag_synth.validation import augmented_row_fingerprint, validate_augmented_row
+
+    settings = get_settings()
+    allowed_types = _parse_csv_option(augmentation_types)
+    allow_deepseek = not no_deepseek
+    deepseek = None
+    if allow_deepseek:
+        if not settings.deepseek_api_key:
+            if deepseek_only:
+                raise typer.BadParameter("DEEPSEEK_API_KEY is required with --deepseek-only")
+            allow_deepseek = False
+            console.print("DEEPSEEK_API_KEY is not set; DeepSeek-backed rows will be skipped.")
+        else:
+            from rag_synth.deepseek import DeepSeekGenerator
+
+            deepseek = DeepSeekGenerator(settings)
+
+    engine = AugmentationEngine(
+        deepseek=deepseek,
+        allow_deepseek=allow_deepseek,
+        deepseek_only=deepseek_only,
+        augmentation_types=allowed_types,
+    )
+    ensure_parent(out)
+    ensure_parent(rejected_out)
+    mode = "a" if append else "w"
+    seen: set[str] = set()
+    if append and out.exists():
+        for existing_row in read_jsonl(out, AugmentedTrainingRow):
+            seen.add(augmented_row_fingerprint(existing_row))
+    accepted_count = 0
+    rejected_count = 0
+    selected_items = islice(
+        read_jsonl(seed_contexts_file, SeedTaskWithContexts),
+        start,
+        None if limit is None else start + limit,
+    )
+    with out.open(mode, encoding="utf-8") as accepted_handle, rejected_out.open(
+        mode,
+        encoding="utf-8",
+    ) as rejected_handle:
+        for item_index, item in enumerate(selected_items, start=1):
+            for row in engine.generate(item):
+                if row.quality_status == "rejected":
+                    _write_augmented_row(rejected_handle, row)
+                    rejected_count += 1
+                    continue
+                rejection_reason = validate_augmented_row(row, seen)
+                if rejection_reason is not None:
+                    row.quality_status = "rejected"
+                    row.metadata["rejection_reason"] = rejection_reason
+                    _write_augmented_row(rejected_handle, row)
+                    rejected_count += 1
+                else:
+                    row.quality_status = "accepted"
+                    _write_augmented_row(accepted_handle, row)
+                    accepted_count += 1
+            if item_index % 10 == 0:
+                console.print(
+                    f"Processed {item_index} seeds "
+                    f"(accepted={accepted_count}, rejected={rejected_count})"
+                )
+    console.print(
+        f"Wrote {accepted_count} accepted rows to {out}; "
+        f"{rejected_count} rejected rows to {rejected_out}"
+    )
+
+
+def _parse_csv_option(value: str | None) -> set[str] | None:
+    if not value:
+        return None
+    return {item.strip() for item in value.split(",") if item.strip()}
+
+
+def _write_augmented_row(handle, row: AugmentedTrainingRow) -> None:
+    handle.write(json.dumps(row.model_dump(mode="json"), ensure_ascii=False) + "\n")
 
 
 @app.command()

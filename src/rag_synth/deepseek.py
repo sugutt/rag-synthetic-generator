@@ -1,7 +1,7 @@
 import json
 
 from openai import OpenAI
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import Retrying, retry, stop_after_attempt, wait_exponential
 
 from rag_synth.config import Settings
 from rag_synth.schemas import Chunk, DatasetRow, SeedQuery
@@ -13,6 +13,8 @@ class DeepSeekGenerator:
         self.client = OpenAI(
             api_key=settings.deepseek_api_key,
             base_url=settings.deepseek_base_url,
+            timeout=settings.deepseek_timeout,
+            max_retries=0,
         )
 
     @retry(wait=wait_exponential(multiplier=1, min=2, max=30), stop=stop_after_attempt(4))
@@ -50,6 +52,16 @@ class DeepSeekGenerator:
         )
 
     def _complete_json(self, prompt: str) -> str:
+        for attempt in Retrying(
+            wait=wait_exponential(multiplier=2, min=2, max=60),
+            stop=stop_after_attempt(self.settings.deepseek_retries),
+            reraise=True,
+        ):
+            with attempt:
+                return self._complete_json_once(prompt)
+        raise RuntimeError("DeepSeek retry loop exited without a response")
+
+    def _complete_json_once(self, prompt: str) -> str:
         response = self.client.chat.completions.create(
             model=self.settings.deepseek_model,
             messages=[
@@ -62,3 +74,6 @@ class DeepSeekGenerator:
         if not content:
             raise ValueError("DeepSeek returned an empty response")
         return content
+
+    def complete_json(self, prompt: str) -> dict:
+        return json.loads(self._complete_json(prompt))

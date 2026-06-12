@@ -39,6 +39,19 @@ class SeedTaskWithContexts(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class AugmentedTrainingRow(BaseModel):
+    id: str
+    augmentation_type: str
+    instruction: str
+    input: str = ""
+    output: str
+    reasoning: str = ""
+    contexts: list[Chunk]
+    source_seed_id: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    quality_status: Literal["accepted", "rejected"] = "accepted"
+
+
 class RetrievedChunk(BaseModel):
     chunk: Chunk
     score: float
